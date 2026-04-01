@@ -17,53 +17,63 @@ interface TaskData {
 function findThingsDatabase(): string {
   const homeDir = process.env.HOME || '/Users/' + process.env.USER;
   const thingsGroupContainer = join(homeDir, 'Library/Group Containers');
-  
+
   if (!existsSync(thingsGroupContainer)) {
-    throw new Error('Things group container not found. Please ensure Things.app is installed on macOS.');
+    throw new Error(
+      'Things group container not found. Please ensure Things.app is installed on macOS.'
+    );
   }
-  
+
   const containers = readdirSync(thingsGroupContainer);
-  const thingsContainer = containers.find(dir => 
+  const thingsContainer = containers.find((dir) =>
     dir.includes('JLMPQHK86H.com.culturedcode.ThingsMac')
   );
-  
+
   if (!thingsContainer) {
-    throw new Error('Things container not found. Please ensure Things.app is installed and has been launched at least once.');
+    throw new Error(
+      'Things container not found. Please ensure Things.app is installed and has been launched at least once.'
+    );
   }
-  
+
   const containerPath = join(thingsGroupContainer, thingsContainer);
   const contents = readdirSync(containerPath);
-  const thingsDataDir = contents.find(dir => dir.startsWith('ThingsData-'));
-  
+  const thingsDataDir = contents.find((dir) => dir.startsWith('ThingsData-'));
+
   if (!thingsDataDir) {
     throw new Error('ThingsData directory not found.');
   }
-  
-  const dbPath = join(containerPath, thingsDataDir, 'Things Database.thingsdatabase', 'main.sqlite');
-  
+
+  const dbPath = join(
+    containerPath,
+    thingsDataDir,
+    'Things Database.thingsdatabase',
+    'main.sqlite'
+  );
+
   if (!existsSync(dbPath)) {
     throw new Error('Things database file not found.');
   }
-  
+
   return dbPath;
 }
 
-function executeSqlQuery(dbPath: string, query: string): any[] {
+function executeSqlQuery(dbPath: string, query: string): Record<string, any>[] {
   try {
-    const result = execSync(`sqlite3 "${dbPath}" "${query}"`, { 
+    const result = execSync(`sqlite3 -json "${dbPath}" "${query}"`, {
       encoding: 'utf8',
-      maxBuffer: 10 * 1024 * 1024 // 10MB buffer
+      maxBuffer: 10 * 1024 * 1024, // 10MB buffer
     });
-    
+
     if (!result.trim()) {
       return [];
     }
-    
-    return result.trim().split('\n').map(row => {
-      return row.split('|');
-    });
+
+    return JSON.parse(result);
   } catch (error) {
-    logger.error('SQL Query failed', { error: error instanceof Error ? error.message : error, query });
+    logger.error('SQL Query failed', {
+      error: error instanceof Error ? error.message : error,
+      query,
+    });
     return [];
   }
 }
@@ -77,28 +87,31 @@ function executeSqlQuery(dbPath: string, query: string): any[] {
 export async function verifyItemExists(id: string, waitMs: number = 100): Promise<TaskData | null> {
   // Wait for operation to complete
   await waitForOperation(waitMs);
-  
+
   try {
     const dbPath = findThingsDatabase();
     const query = `SELECT uuid, title, type, status, trashed, area, project FROM TMTask WHERE uuid = '${id}'`;
     const result = executeSqlQuery(dbPath, query);
-    
+
     if (result.length === 0) {
       return null;
     }
-    
+
     const row = result[0];
     return {
-      id: row[0],
-      title: row[1] || null,
-      type: parseInt(row[2]) || 0, // 0=task, 1=project, 2=heading
-      status: parseInt(row[3]) || 0, // 0=open, 3=completed, 2=canceled
-      trashed: row[4] === '1',
-      area_id: row[5] || null,
-      project_id: row[6] || null
+      id: row.uuid,
+      title: row.title || null,
+      type: row.type || 0, // 0=task, 1=project, 2=heading
+      status: row.status || 0, // 0=open, 3=completed, 2=canceled
+      trashed: row.trashed === 1,
+      area_id: row.area || null,
+      project_id: row.project || null,
     };
   } catch (error) {
-    logger.error('Failed to verify item exists', { error: error instanceof Error ? error.message : error, id });
+    logger.error('Failed to verify item exists', {
+      error: error instanceof Error ? error.message : error,
+      id,
+    });
     return null;
   }
 }
@@ -122,19 +135,19 @@ export async function verifyItemCompleted(id: string, waitMs: number = 100): Pro
  * @returns True if the item matches expectations, false otherwise
  */
 export async function verifyItemUpdated(
-  id: string, 
-  expectedTitle?: string, 
+  id: string,
+  expectedTitle?: string,
   waitMs: number = 100
 ): Promise<boolean> {
   const item = await verifyItemExists(id, waitMs);
-  
+
   if (!item) {
     return false;
   }
-  
+
   if (expectedTitle && item.title !== expectedTitle) {
     return false;
   }
-  
+
   return true;
 }

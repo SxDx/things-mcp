@@ -6,85 +6,106 @@ import { join } from 'path';
 import { logger } from '../utils/logger.js';
 
 const exportJsonSchema = z.object({
-  includeCompleted: z.boolean()
+  includeCompleted: z
+    .boolean()
     .optional()
     .default(false)
     .describe('Include completed/canceled tasks and projects in the export (default: false)'),
-  includeTrash: z.boolean()
+  includeTrash: z
+    .boolean()
     .optional()
     .default(false)
-    .describe('Include trashed items in the export (default: false). Use with caution as this includes deleted data'),
-  minimal: z.boolean()
+    .describe(
+      'Include trashed items in the export (default: false). Use with caution as this includes deleted data'
+    ),
+  minimal: z
+    .boolean()
     .optional()
     .default(false)
-    .describe('Export minimal data structure with only essential fields (default: false). Reduces output size for processing'),
-  prettify: z.boolean()
+    .describe(
+      'Export minimal data structure with only essential fields (default: false). Reduces output size for processing'
+    ),
+  prettify: z
+    .boolean()
     .optional()
     .default(true)
-    .describe('Pretty-print JSON with indentation (default: true). Set to false for compact single-line output')
+    .describe(
+      'Pretty-print JSON with indentation (default: true). Set to false for compact single-line output'
+    ),
 });
 
 function findThingsDatabase(): string {
   const homeDir = process.env.HOME || '/Users/' + process.env.USER;
   const thingsGroupContainer = join(homeDir, 'Library/Group Containers');
-  
+
   if (!existsSync(thingsGroupContainer)) {
-    throw new Error('Things group container not found. Please ensure Things.app is installed on macOS.');
+    throw new Error(
+      'Things group container not found. Please ensure Things.app is installed on macOS.'
+    );
   }
-  
+
   const containers = readdirSync(thingsGroupContainer);
-  const thingsContainer = containers.find(dir => 
+  const thingsContainer = containers.find((dir) =>
     dir.includes('JLMPQHK86H.com.culturedcode.ThingsMac')
   );
-  
+
   if (!thingsContainer) {
-    throw new Error('Things container not found. Please ensure Things.app is installed and has been launched at least once.');
+    throw new Error(
+      'Things container not found. Please ensure Things.app is installed and has been launched at least once.'
+    );
   }
-  
+
   const containerPath = join(thingsGroupContainer, thingsContainer);
   const contents = readdirSync(containerPath);
-  const thingsDataDir = contents.find(dir => dir.startsWith('ThingsData-'));
-  
+  const thingsDataDir = contents.find((dir) => dir.startsWith('ThingsData-'));
+
   if (!thingsDataDir) {
     throw new Error('ThingsData directory not found.');
   }
-  
-  const dbPath = join(containerPath, thingsDataDir, 'Things Database.thingsdatabase', 'main.sqlite');
-  
+
+  const dbPath = join(
+    containerPath,
+    thingsDataDir,
+    'Things Database.thingsdatabase',
+    'main.sqlite'
+  );
+
   if (!existsSync(dbPath)) {
     throw new Error('Things database file not found.');
   }
-  
+
   return dbPath;
 }
 
-function executeSqlQuery(dbPath: string, query: string): any[] {
+function executeSqlQuery(dbPath: string, query: string): Record<string, any>[] {
   try {
-    const result = execSync(`sqlite3 "${dbPath}" "${query}"`, { 
+    const result = execSync(`sqlite3 -json "${dbPath}" "${query}"`, {
       encoding: 'utf8',
-      maxBuffer: 50 * 1024 * 1024 // 50MB for large exports
+      maxBuffer: 50 * 1024 * 1024, // 50MB for large exports
     });
-    
+
     if (!result.trim()) {
       return [];
     }
-    
-    return result.trim().split('\n').map(row => {
-      return row.split('|');
-    });
+
+    return JSON.parse(result);
   } catch (error) {
-    logger.error('SQL Query failed', { error: error instanceof Error ? error.message : error, query });
+    logger.error('SQL Query failed', {
+      error: error instanceof Error ? error.message : error,
+      query,
+    });
     return [];
   }
 }
 
-function formatDate(timestamp: string): string | null {
-  if (!timestamp || timestamp === '' || timestamp === 'NULL') {
+function formatDate(timestamp: string | number | null): string | null {
+  if (timestamp === null || timestamp === undefined || timestamp === '' || timestamp === 'NULL') {
     return null;
   }
-  
+
   try {
-    const date = new Date((parseFloat(timestamp) + 978307200) * 1000);
+    const numValue = typeof timestamp === 'number' ? timestamp : parseFloat(timestamp);
+    const date = new Date((numValue + 978307200) * 1000);
     return date.toISOString();
   } catch {
     return null;
@@ -94,7 +115,7 @@ function formatDate(timestamp: string): string | null {
 function exportThingsData(params: any): any {
   const dbPath = findThingsDatabase();
   logger.info('Exporting Things database', { path: dbPath, params });
-  
+
   // Build status filters
   let statusFilter = 'status = 0 AND trashed = 0'; // Open items only
   if (params.includeCompleted && params.includeTrash) {
@@ -104,7 +125,7 @@ function exportThingsData(params: any): any {
   } else if (params.includeTrash) {
     statusFilter = 'status = 0'; // Open and trashed
   }
-  
+
   const export_data: any = {
     export_info: {
       exported_at: new Date().toISOString(),
@@ -113,104 +134,110 @@ function exportThingsData(params: any): any {
       filters: {
         include_completed: params.includeCompleted,
         include_trash: params.includeTrash,
-        minimal: params.minimal
-      }
-    }
+        minimal: params.minimal,
+      },
+    },
   };
-  
+
   // Export Areas
-  const areasData = executeSqlQuery(dbPath, "SELECT uuid, title, visible, index1 FROM TMArea ORDER BY index1");
-  export_data.areas = areasData.map(row => {
+  const areasData = executeSqlQuery(
+    dbPath,
+    'SELECT uuid, title, visible, index1 FROM TMArea ORDER BY index1'
+  );
+  export_data.areas = areasData.map((row) => {
     const area: any = {
-      id: row[0],
-      title: row[1] || null,
-      visible: row[2] === '1',
-      sort_order: parseInt(row[3]) || 0
+      id: row.uuid,
+      title: row.title || null,
+      visible: row.visible === 1,
+      sort_order: row.index1 || 0,
     };
-    
+
     if (params.minimal) {
       return { id: area.id, title: area.title };
     }
     return area;
   });
-  
+
   // Export Tags
-  const tagsData = executeSqlQuery(dbPath, "SELECT uuid, title, shortcut, index1 FROM TMTag ORDER BY index1");
-  export_data.tags = tagsData.map(row => {
+  const tagsData = executeSqlQuery(
+    dbPath,
+    'SELECT uuid, title, shortcut, index1 FROM TMTag ORDER BY index1'
+  );
+  export_data.tags = tagsData.map((row) => {
     const tag: any = {
-      id: row[0],
-      title: row[1] || null,
-      shortcut: row[2] || null,
-      sort_order: parseInt(row[3]) || 0
+      id: row.uuid,
+      title: row.title || null,
+      shortcut: row.shortcut || null,
+      sort_order: row.index1 || 0,
     };
-    
+
     if (params.minimal) {
       return { id: tag.id, title: tag.title };
     }
     return tag;
   });
-  
+
   // Export Tasks and Projects
-  const tasksQuery = params.minimal 
+  const tasksQuery = params.minimal
     ? `SELECT uuid, title, type, status, trashed, area, project FROM TMTask WHERE ${statusFilter} ORDER BY creationDate`
     : `SELECT uuid, title, notes, type, status, trashed, creationDate, userModificationDate, startDate, deadline, completionDate, area, project, checklistItemsCount, openChecklistItemsCount, index1 FROM TMTask WHERE ${statusFilter} ORDER BY creationDate`;
-  
+
   const tasksData = executeSqlQuery(dbPath, tasksQuery);
-  export_data.tasks = tasksData.map(row => {
+  export_data.tasks = tasksData.map((row) => {
     if (params.minimal) {
       return {
-        id: row[0],
-        title: row[1] || null,
-        type: parseInt(row[2]) || 0, // 0=task, 1=project, 2=heading
-        status: parseInt(row[3]) || 0, // 0=open, 3=completed, 2=canceled
-        trashed: row[4] === '1',
-        area_id: row[5] || null,
-        project_id: row[6] || null
+        id: row.uuid,
+        title: row.title || null,
+        type: row.type || 0, // 0=task, 1=project, 2=heading
+        status: row.status || 0, // 0=open, 3=completed, 2=canceled
+        trashed: row.trashed === 1,
+        area_id: row.area || null,
+        project_id: row.project || null,
       };
     }
-    
+
     const task: any = {
-      id: row[0],
-      title: row[1] || null,
-      notes: row[2] || null,
-      type: parseInt(row[3]) || 0,
-      status: parseInt(row[4]) || 0,
-      trashed: row[5] === '1',
-      creation_date: formatDate(row[6]),
-      modification_date: formatDate(row[7]),
-      start_date: formatDate(row[8]),
-      deadline: formatDate(row[9]),
-      completion_date: formatDate(row[10]),
-      area_id: row[11] || null,
-      project_id: row[12] || null,
-      checklist_items_total: parseInt(row[13]) || 0,
-      checklist_items_open: parseInt(row[14]) || 0,
-      sort_order: parseInt(row[15]) || 0
+      id: row.uuid,
+      title: row.title || null,
+      notes: row.notes || null,
+      type: row.type || 0,
+      status: row.status || 0,
+      trashed: row.trashed === 1,
+      creation_date: formatDate(row.creationDate),
+      modification_date: formatDate(row.userModificationDate),
+      start_date: formatDate(row.startDate),
+      deadline: formatDate(row.deadline),
+      completion_date: formatDate(row.completionDate),
+      area_id: row.area || null,
+      project_id: row.project || null,
+      checklist_items_total: row.checklistItemsCount || 0,
+      checklist_items_open: row.openChecklistItemsCount || 0,
+      sort_order: row.index1 || 0,
     };
-    
+
     return task;
   });
-  
+
   // Export Task-Tag relationships
-  const taskTagData = executeSqlQuery(dbPath, "SELECT tasks, tags FROM TMTaskTag");
-  export_data.task_tags = taskTagData.map(row => ({
-    task_id: row[0],
-    tag_id: row[1]
+  const taskTagData = executeSqlQuery(dbPath, 'SELECT tasks, tags FROM TMTaskTag');
+  export_data.task_tags = taskTagData.map((row) => ({
+    task_id: row.tasks,
+    tag_id: row.tags,
   }));
-  
+
   // Export Checklist Items (if not minimal)
   if (!params.minimal) {
     const checklistQuery = `SELECT uuid, title, status, creationDate, task FROM TMChecklistItem WHERE task IN (SELECT uuid FROM TMTask WHERE ${statusFilter}) ORDER BY creationDate`;
     const checklistData = executeSqlQuery(dbPath, checklistQuery);
-    export_data.checklist_items = checklistData.map(row => ({
-      id: row[0],
-      title: row[1] || null,
-      status: parseInt(row[2]) || 0, // 0=open, 3=completed
-      creation_date: formatDate(row[3]),
-      task_id: row[4]
+    export_data.checklist_items = checklistData.map((row) => ({
+      id: row.uuid,
+      title: row.title || null,
+      status: row.status || 0, // 0=open, 3=completed
+      creation_date: formatDate(row.creationDate),
+      task_id: row.task,
     }));
   }
-  
+
   // Add summary statistics
   export_data.summary = {
     total_areas: export_data.areas.length,
@@ -221,14 +248,14 @@ function exportThingsData(params: any): any {
     total_headings: export_data.tasks.filter((t: any) => t.type === 2).length,
     open_items: export_data.tasks.filter((t: any) => t.status === 0 && !t.trashed).length,
     completed_items: export_data.tasks.filter((t: any) => t.status === 3).length,
-    trashed_items: export_data.tasks.filter((t: any) => t.trashed).length
+    trashed_items: export_data.tasks.filter((t: any) => t.trashed).length,
   };
-  
+
   if (!params.minimal) {
     export_data.summary.total_checklist_items = export_data.checklist_items?.length || 0;
     export_data.summary.total_task_tag_relationships = export_data.task_tags.length;
   }
-  
+
   return export_data;
 }
 
@@ -244,27 +271,27 @@ export function registerExportJsonTool(server: McpServer): void {
           throw new Error('Things database access is only available on macOS');
         }
 
-        logger.info('Exporting Things database to JSON', { 
+        logger.info('Exporting Things database to JSON', {
           includeCompleted: params.includeCompleted,
           includeTrash: params.includeTrash,
           minimal: params.minimal,
-          prettify: params.prettify
+          prettify: params.prettify,
         });
-        
+
         const data = exportThingsData(params);
-        const jsonOutput = params.prettify ? 
-          JSON.stringify(data, null, 2) : 
-          JSON.stringify(data);
-        
+        const jsonOutput = params.prettify ? JSON.stringify(data, null, 2) : JSON.stringify(data);
+
         return {
-          content: [{
-            type: "text",
-            text: jsonOutput
-          }]
+          content: [
+            {
+              type: 'text',
+              text: jsonOutput,
+            },
+          ],
         };
       } catch (error) {
-        logger.error('Failed to export Things database', { 
-          error: error instanceof Error ? error.message : error 
+        logger.error('Failed to export Things database', {
+          error: error instanceof Error ? error.message : error,
         });
         throw error;
       }
